@@ -1,0 +1,80 @@
+name: Build Debrify iOS (unsigned)
+
+on:
+  push:
+    paths:
+      - '.github/workflows/build-debrify-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: xcode-27
+    steps:
+      - name: Checkout Debrify 0.11.4_alpha
+        uses: actions/checkout@v4
+        with:
+          repository: varunsalian/debrify
+          ref: 0.11.4_alpha
+
+      - name: Empty TMDB config (no upstream secret)
+        shell: python
+        run: |
+          import json, os
+          from pathlib import Path
+          config = Path(os.environ["RUNNER_TEMP"]) / "debrify-build-config.json"
+          config.write_text(json.dumps({"TMDB_READ_ACCESS_TOKEN": ""}), encoding="utf-8")
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.8'
+          channel: 'stable'
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Show Xcode / SDK
+        run: |
+          xcodebuild -version
+          echo "iphoneos SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
+
+      - name: Build iOS (unsigned)
+        run: flutter build ios --release --dart-define=DEBRIFY_LOCAL_VALIDATION=false --no-codesign --dart-define-from-file="${{ runner.temp }}/debrify-build-config.json"
+
+      - name: Ad-hoc sign for sideloading
+        run: |
+          set -euo pipefail
+          APP=build/ios/iphoneos/Runner.app
+          for d in "$APP"/Frameworks/*.dylib; do
+            [ -f "$d" ] && codesign -f -s - --timestamp=none "$d"
+          done
+          for f in "$APP"/Frameworks/*.framework; do
+            [ -d "$f" ] && codesign -f -s - --timestamp=none "$f"
+          done
+          codesign -f -s - --timestamp=none "$APP"
+
+      - name: Create unsigned IPA
+        run: |
+          cd build/ios/iphoneos
+          mkdir -p Payload
+          cp -R Runner.app Payload/
+          zip -r debrify-0.11.4_alpha-unsigned.ipa Payload
+          rm -rf Payload
+          shasum -a 256 debrify-0.11.4_alpha-unsigned.ipa
+          ls -lh debrify-0.11.4_alpha-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: debrify-ios-0.11.4_alpha
+          path: build/ios/iphoneos/debrify-0.11.4_alpha-unsigned.ipa
+
+      - name: Publish release with IPA
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: debrify-0.11.4_alpha-unsigned
+          name: Debrify 0.11.4_alpha unsigned iOS
+          files: build/ios/iphoneos/debrify-0.11.4_alpha-unsigned.ipa
